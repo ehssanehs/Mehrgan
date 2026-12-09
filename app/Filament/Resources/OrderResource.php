@@ -447,8 +447,9 @@ class OrderResource extends Resource
                         $reason = $data['rejection_reason'];
                         $settings = Setting::all()->pluck('value', 'key');
 
-                        // If order was paid (VPN account exists), disable it on the panel
-                        if ($order->status === 'paid' && $order->plan_id && $order->panel_username) {
+                        // If the order was paid (manually or by auto-approval) the
+                        // VPN account exists and must be disabled on the panel.
+                        if ($order->status === 'paid' && $order->plan_id && ($order->panel_username || $order->renews_order_id)) {
                             try {
                                 static::disableVpnAccount($order, $settings);
                             } catch (\Exception $e) {
@@ -459,6 +460,9 @@ class OrderResource extends Resource
                                 // Continue anyway — still mark as rejected
                             }
                         }
+
+                        // A rejected wallet top-up must not keep the credited balance.
+                        \App\Services\OrderRejectionService::reverseWalletTopUp($order);
 
                         // Mark order as rejected
                         $order->update([
@@ -499,13 +503,16 @@ class OrderResource extends Resource
         $panelType = $settings->get('panel_type');
         $targetServer = null;
 
+        // A renewal order carries neither the panel username nor necessarily the
+        // server: provisioning writes both to the original order, so fall back to
+        // that row when a renewed payment is rejected after activation.
+        $isRenewal = (bool) $order->renews_order_id;
+        $originalOrder = $isRenewal ? Order::find($order->renews_order_id) : null;
+
         // Determine server and panel type
         $targetServerId = $order->server_id;
-        if ($order->renews_order_id && !$targetServerId) {
-            $originalOrder = Order::find($order->renews_order_id);
-            if ($originalOrder) {
-                $targetServerId = $originalOrder->server_id;
-            }
+        if ($isRenewal && !$targetServerId && $originalOrder) {
+            $targetServerId = $originalOrder->server_id;
         }
 
         if ($targetServerId && class_exists('Modules\\MultiServer\\Models\\Server')) {
@@ -517,7 +524,7 @@ class OrderResource extends Resource
             if ($panelType === 'sanaei') $panelType = 'xui';
         }
 
-        $username = $order->panel_username;
+        $username = $order->panel_username ?: ($originalOrder->panel_username ?? null);
 
         if (empty($username)) {
             Log::warning('Cannot disable VPN account: no panel_username', ['order_id' => $order->id]);
@@ -611,8 +618,9 @@ class OrderResource extends Resource
                     'result' => $result,
                 ]);
 
-                // Decrement current_users on server
-                if ($targetServer) {
+                // Only a new purchase occupied a slot; a rejected renewal disabled
+                // an existing client, so the server counter must not move.
+                if ($targetServer && !$isRenewal) {
                     $targetServer->decrement('current_users');
                 }
             } else {
