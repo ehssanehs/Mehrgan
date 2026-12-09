@@ -464,19 +464,6 @@ class OrderController extends Controller
         // ذخیره فقط رسید (مبلغ قبلاً تنظیم شده)
         $order->update(['card_payment_receipt' => $path, 'payment_method' => 'card']);
 
-        // اطلاع‌رسانی رسیدهای ثبت‌شده از سایت نیز باید مانند رسیدهای ثبت‌شده
-        // در ربات به همه ادمین‌های تلگرام برسد. خطای یک شناسه ادمین نباید
-        // ثبت موفق رسید در سایت را مختل کند.
-        try {
-            app(\Modules\TelegramBot\Http\Controllers\WebhookController::class)
-                ->notifyAdminsOfReceipt($order->fresh(), Auth::user());
-        } catch (\Throwable $e) {
-            Log::error('Failed while starting Telegram receipt notifications for a web order.', [
-                'order_id' => $order->id,
-                'error' => $e->getMessage(),
-            ]);
-        }
-
         // بقیه کد تخفیف رو فقط اگر ثبت نشده
         if (session('discount_code') && session('discount_applied_order_id') == $order->id) {
             $discountCode = DiscountCode::where('code', session('discount_code'))->first();
@@ -494,7 +481,31 @@ class OrderController extends Controller
             }
         }
 
-        Auth::user()->notifications()->create([
+        // وقتی «تایید خودکار پرداخت» در پنل ادمین فعال باشد، سرویس بلافاصله
+        // فعال می‌شود و مشتری منتظر بررسی ادمین نمی‌ماند. رسید همچنان برای
+        // ادمین‌ها فرستاده می‌شود تا در صورت مغایرت آن را رد کنند.
+        $autoApproved = app(\App\Services\OrderApprovalService::class)
+            ->approveAutomatically($order->fresh());
+
+        // اطلاع‌رسانی رسیدهای ثبت‌شده از سایت نیز باید مانند رسیدهای ثبت‌شده
+        // در ربات به همه ادمین‌های تلگرام برسد. خطای یک شناسه ادمین نباید
+        // ثبت موفق رسید در سایت را مختل کند.
+        try {
+            app(\Modules\TelegramBot\Http\Controllers\WebhookController::class)
+                ->notifyAdminsOfReceipt($order->fresh(), Auth::user(), $autoApproved);
+        } catch (\Throwable $e) {
+            Log::error('Failed while starting Telegram receipt notifications for a web order.', [
+                'order_id' => $order->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        Auth::user()->notifications()->create($autoApproved ? [
+            'type' => 'card_receipt_auto_approved',
+            'title' => 'پرداخت تایید و سرویس فعال شد',
+            'message' => "رسید سفارش #{$order->id} به‌صورت خودکار تایید شد و سرویس شما فعال است.",
+            'link' => route('dashboard'),
+        ] : [
             'type' => 'card_receipt_submitted',
             'title' => 'رسید پرداخت شما ارسال شد!',
             'message' => "رسید پرداخت سفارش #{$order->id} با موفقیت دریافت شد و در انتظار تایید مدیر است.",
@@ -503,7 +514,9 @@ class OrderController extends Controller
 
         session()->forget(['discount_code', 'discount_amount', 'discount_applied_order_id']);
 
-        return redirect()->route('dashboard')->with('status', 'رسید شما با موفقیت ارسال شد. پس از تایید توسط مدیر، سرویس شما فعال خواهد شد.');
+        return redirect()->route('dashboard')->with('status', $autoApproved
+            ? 'پرداخت شما تایید و سرویس فعال شد. جزئیات اتصال در بخش سرویس‌ها قابل مشاهده است.'
+            : 'رسید شما با موفقیت ارسال شد. پس از تایید توسط مدیر، سرویس شما فعال خواهد شد.');
     }
 
     /**

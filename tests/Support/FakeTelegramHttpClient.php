@@ -33,6 +33,27 @@ class FakeTelegramHttpClient implements HttpClientInterface
     ): ResponseInterface|PromiseInterface|null {
         $payload = $options['form_params'] ?? $options['json'] ?? [];
 
+        // File uploads (sendPhoto/sendDocument …) are sent as multipart. Expose
+        // the text parts (caption, reply_markup, parse_mode) so tests can assert
+        // on them instead of only seeing an empty payload.
+        if ($payload === [] && ! empty($options['multipart'])) {
+            foreach ($options['multipart'] as $part) {
+                if (! is_array($part) || ! isset($part['name'])) {
+                    continue;
+                }
+
+                $contents = $part['contents'] ?? '';
+
+                if (is_object($contents)) {
+                    $contents = json_encode($contents);
+                } elseif (is_resource($contents)) {
+                    $contents = '[file]';
+                }
+
+                $payload[$part['name']] = $contents;
+            }
+        }
+
         $this->requests[] = [
             'url' => $url,
             'method' => $method,

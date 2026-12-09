@@ -70,10 +70,11 @@ install.sh / update.sh / manage.sh / uninstall.sh   ← نصب چندنمونه�
 `POST /order/{plan}` → اگر ماژول MultiServer هست → `select-server` (لوکیشن/سرور/نام کاربری دلخواه) → ساخت order pending → `payment.show`
 - **کیف پول**: `OrderController::processWalletPayment` — همه‌چیز داخل `DB::transaction`: کسر موجودی، ثبت discount usage، **provision در پنل**، آپدیت order، Transaction، `OrderPaid::dispatch`. خطا ⇒ rollback + نوتیفیکیشن `payment_failed`.
 - **کارت‌به‌کارت**: `showCardPaymentPage` (کارت رندوم از `Setting::getRandomPaymentCard()`) → `submitCardReceipt` (ذخیره `receipts/` روی disk public + `notifyAdminsOfReceipt`) → ادمین تأیید می‌کند.
+- **تایید خودکار**: اگر `auto_approve_payments` روشن باشد، بعد از ثبت رسید (وب: `submitCardReceipt`، ربات: شاخه `waiting_receipt_`) تابع `OrderApprovalService::approveAutomatically()` سفارش را paid می‌کند و اشتراک را provision می‌کند. رسید همچنان برای ادمین‌ها با دکمهٔ «رد» ارسال می‌شود و رد کردن آن (Filament یا `executeRejection`) سرویس را روی پنل غیرفعال می‌کند. منطق provision از `handleAdminApproveCallback` به `App\Services\OrderApprovalService::approve()` منتقل شده و همان نسخه در تایید دستی تلگرام و تایید خودکار استفاده می‌شود.
 - **تأیید ادمین** دو مسیر موازی دارد و **هر دو باید هم‌زمان اصلاح شوند**:
   1. `OrderResource::table → Action approve/reject` (پنل Filament)
   2. `Modules\TelegramBot\...\WebhookController::handleAdminApproveCallback` (دکمه‌های زیر پیام رسید در تلگرام)
-- **رد فیش**: `reject` → اگر سفارش paid بود، `disableVpnAccount` روی پنل (XUI: `enable=false` + expiry=now؛ Marzban/PasarGuard: `disableUser`)، وضعیت `rejected`، پیام `sendPaymentRejected` با دلیل.
+- **رد فیش**: `reject` → اگر سفارش paid بود، `disableVpnAccount` روی پنل (XUI: `enable=false` + expiry=now؛ Marzban/PasarGuard: `disableUser`)، وضعیت `rejected`، پیام `sendPaymentRejected` با دلیل. برای تمدید، نام کاربری/سرور از سفارش اصلی resolve می‌شود (سفارش تمدید خودش `panel_username` ندارد). برای شارژ کیف پول، `OrderRejectionService::reverseWalletTopUp()` مبلغ واریزشده را (تا سقف موجودی) از کیف پول کسر و تراکنش `withdraw` ثبت می‌کند.
 
 ### 4.2 خرید از تلگرام
 `WebhookController` یک FSM دستی روی `users.bot_state` دارد:
@@ -133,7 +134,7 @@ install.sh / update.sh / manage.sh / uninstall.sh   ← نصب چندنمونه�
 
 ## 6. تنظیمات (settings table) — کلیدهای مهم
 
-- عمومی: `active_theme` (۹ قالب: welcome/rocket/arcane/cyberpunk/dragon/phoenix/nebula/aurora/obsidian)، `site_login_url`، `payment_cards` (JSON repeater)، `payment_card_instructions`، `min_deposit_amount`.
+- عمومی: `active_theme` (۹ قالب: welcome/rocket/arcane/cyberpunk/dragon/phoenix/nebula/aurora/obsidian)، `site_login_url`، `payment_cards` (JSON repeater)، `payment_card_instructions`، `auto_approve_payments` (0/1 — تایید خودکار رسید کارت‌به‌کارت)، `min_deposit_amount`.
 - تک‌سرور (legacy): `panel_type` (`xui|marzban|pasarguard`)، `xui_host/user/pass/default_inbound_id/link_type/subscription_url_base`، `marzban_host/sudo_username/sudo_password/node_hostname`، `pasarguard_host/username/password/node_hostname`.
 - چندسروری: `enable_multilocation`، `ms_show_capacity`، `ms_hide_full_locations`، `ms_full_location_message`.
 - تلگرام: `telegram_bot_token`، `telegram_admin_chat_id` (JSON array یا تک‌مقدار)، `force_join_enabled`، `telegram_required_channel_id`، `telegram_private_channel_invite_link`، `tg_show_trial_button`، `tg_show_reseller_button`؛ متن‌ها در جدول `telegram_bot_settings` (welcome/start/tutorials/deposit_amounts).
